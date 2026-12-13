@@ -194,6 +194,19 @@ func evalLeafStr(expr string, res map[string]any) string {
 	if len(expr) >= 2 && (expr[0] == '\'' || expr[0] == '"') && expr[len(expr)-1] == expr[0] {
 		return expr[1 : len(expr)-1]
 	}
+	// A bare numeric literal is the value itself. Evaluate does not parse one, so
+	// without this the comparison below falls back to string comparison against "".
+	if _, err := strconv.ParseFloat(expr, 64); err == nil {
+		return expr
+	}
+	// A path with .count() is a value too: Evaluate resolves the path but not the
+	// terminal function, which left both operands empty and made every count()
+	// comparison compare "" with "".
+	if base, ok := strings.CutSuffix(expr, ".count()"); ok {
+		if vals, err := Evaluate(base, res); err == nil {
+			return strconv.Itoa(len(vals))
+		}
+	}
 	vals, err := Evaluate(expr, res)
 	if err != nil || len(vals) == 0 {
 		return ""
