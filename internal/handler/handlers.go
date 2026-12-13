@@ -384,6 +384,7 @@ func (h *fhirHandler) search(w http.ResponseWriter, r *http.Request) {
 		PageSize:     pageSize,
 		Total:        totalMode(params),
 		CountOnly:    summary == "count",
+		Strict:       preferStrict(r),
 	})
 	if err != nil {
 		if writeSearchParamError(w, err) {
@@ -392,6 +393,8 @@ func (h *fhirHandler) search(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
+	// The self link reports the parameters that were actually used.
+	dropIgnoredParams(params, result.Ignored)
 
 	bundle := h.buildBundle(h.tenantBaseURL(r.Context()), rt, result, params, page, pageSize, summary, elements)
 	writeFHIR(w, r, http.StatusOK, bundle)
@@ -429,6 +432,7 @@ func (h *fhirHandler) searchPost(w http.ResponseWriter, r *http.Request) {
 		PageSize:     pageSize,
 		Total:        totalMode(params),
 		CountOnly:    summary == "count",
+		Strict:       preferStrict(r),
 	})
 	if err != nil {
 		if writeSearchParamError(w, err) {
@@ -437,6 +441,8 @@ func (h *fhirHandler) searchPost(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
+	// The self link reports the parameters that were actually used.
+	dropIgnoredParams(params, result.Ignored)
 
 	bundle := h.buildBundle(h.tenantBaseURL(r.Context()), rt, result, params, page, pageSize, summary, elements)
 	writeFHIR(w, r, http.StatusOK, bundle)
@@ -2019,6 +2025,16 @@ func containsStr(ss []string, s string) bool {
 
 // writeSearchParamError writes a 400 and returns true when err is a search
 // parameter the store rejected. Any other error is left to the caller.
+// dropIgnoredParams removes the parameters the store ignored under lenient
+// handling from the map the self link is built from, so the link reports only
+// what was used to process the search. The keys are the raw query keys, which is
+// what the self link and the request map are keyed by.
+func dropIgnoredParams(params map[string][]string, ignored []string) {
+	for _, k := range ignored {
+		delete(params, k)
+	}
+}
+
 func writeSearchParamError(w http.ResponseWriter, err error) bool {
 	var unsup *store.UnsupportedParamError
 	if errors.As(err, &unsup) {

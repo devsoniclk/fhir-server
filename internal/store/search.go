@@ -44,6 +44,9 @@ type SearchParams struct {
 	// CountOnly is set for _summary=count: compute the total but skip fetching
 	// and including the matching resources.
 	CountOnly bool
+	// Strict is set when the client asked for Prefer: handling=strict. An
+	// unknown search parameter is then rejected instead of ignored.
+	Strict bool
 }
 
 type SearchResult struct {
@@ -54,6 +57,10 @@ type SearchResult struct {
 	// PageSize is the page size the search ran with, after search.defaultPageSize
 	// and search.maxPageSize are applied. It can differ from the requested _count.
 	PageSize int
+	// Ignored lists the query parameters that were not understood and were
+	// dropped under lenient handling. The HTTP layer leaves them out of the
+	// self link, which must report only what was used to process the search.
+	Ignored []string
 }
 
 // UnsupportedParamError is returned when a search request names a registry-known
@@ -134,6 +141,7 @@ func (s *Store) Search(ctx context.Context, sp SearchParams) (SearchResult, erro
 	}
 
 	b := s.newQueryBuilder(ctx, sp.ResourceType)
+	b.strict = sp.Strict
 	b.writeBase()
 
 	for rawKey, values := range sp.Params {
@@ -177,7 +185,7 @@ func (s *Store) Search(ctx context.Context, sp SearchParams) (SearchResult, erro
 			slog.Error("search count failed", "resourceType", sp.ResourceType, "err", err)
 			return SearchResult{}, err
 		}
-		return SearchResult{Total: n, PageSize: sp.PageSize}, nil
+		return SearchResult{Total: n, PageSize: sp.PageSize, Ignored: b.ignored}, nil
 	}
 
 	total := -1
@@ -206,7 +214,7 @@ func (s *Store) Search(ctx context.Context, sp SearchParams) (SearchResult, erro
 		slog.Debug("search completed", "resourceType", sp.ResourceType, "total", total, "returned", len(entries))
 	}
 
-	result := SearchResult{Total: total, Entries: entries, PageSize: sp.PageSize}
+	result := SearchResult{Total: total, Entries: entries, PageSize: sp.PageSize, Ignored: b.ignored}
 
 	// _include / _revinclude
 	if len(includeSpecs) > 0 {
@@ -472,6 +480,12 @@ type queryBuilder struct {
 	// param of unsupported type like composite/special). Search() returns it
 	// as an UnsupportedParamError rather than silently widening the result set.
 	err error
+	// strict mirrors Prefer: handling=strict. When set, a parameter the resource
+	// type does not define is rejected; otherwise it is recorded in ignored and
+	// contributes no predicate, so the search is not silently narrowed.
+	strict bool
+	// ignored collects the parameter names dropped under lenient handling.
+	ignored []string
 	// probe describes a lone comparator on sp_quantity or sp_date — half-bounded
 	// (ge/gt/eb/le/lt/sa), or a doubly bounded date eq/ap — whose selectivity the
 	// per-column histogram estimates unreliably in both directions (see
@@ -650,7 +664,92 @@ func (b *queryBuilder) applyParam(rawKey, value string) {
 	}
 }
 
+// modifiersByType lists the modifiers FHIR R4 defines for each parameter type
+// (search.html 3.1.1.4.4) that this query builder implements. A modifier that is
+// not defined for the parameter's own type must be rejected, not ignored: the
+// spec makes that a SHALL ("a modifier that the server does not support for that
+// parameter"), and its own example is :text on a date parameter.
+//
+// :missing applies to every type, and :not / :not-in are handled for every type in
+// applySearchParam, so those three are accepted everywhere rather than only on the
+// token parameters the spec documents them for.
+var modifiersByType = map[string]map[string]struct{}{
+	"string":    modifierSet("exact", "contains", "text"),
+	"token":     modifierSet("text", "above", "below", "in", "not-in", "of-type"),
+	"uri":       modifierSet("above", "below"),
+	"reference": modifierSet("identifier"),
+}
+
+func modifierSet(mods ...string) map[string]struct{} {
+	set := make(map[string]struct{}, len(mods))
+	for _, m := range mods {
+		set[m] = struct{}{}
+	}
+	return set
+}
+
+// modifierAllowedForType reports whether modifier is defined for a parameter of
+// paramType. A capitalized modifier names a reference target type (subject:Patient),
+// which only a reference parameter can carry.
+func modifierAllowedForType(paramType, modifier string) bool {
+	if modifier == "" {
+		return true
+	}
+	switch modifier {
+	case "missing", "not", "not-in":
+		return true
+	}
+	if _, ok := modifiersByType[paramType][modifier]; ok {
+		return true
+	}
+	if paramType == "reference" {
+		c := modifier[0]
+		return c >= 'A' && c <= 'Z'
+	}
+	return false
+}
+
+// checkParamSupport applies FHIR R4 3.1.1.4.4 (modifiers) and 3.1.1.3 (error
+// handling). A modifier the parameter's type does not define is always an error.
+// A parameter the resource type does not define is an error under Prefer:
+// handling=strict and is otherwise recorded in ignored, contributing no predicate —
+// dropping it silently would narrow the result set without telling the client.
+// The raw query key is what gets recorded, because the self link is keyed by the
+// key as the client sent it, modifiers included.
+func (b *queryBuilder) checkParamSupport(rawKey, param, modifier string) bool {
+	if b.reg == nil {
+		return true
+	}
+	if _, universal := universalParamType[param]; universal {
+		if !modifierAllowedForType(universalParamType[param], modifier) {
+			b.err = &UnsupportedParamError{Msg: fmt.Sprintf("modifier :%s is not supported on %s", modifier, param)}
+			return false
+		}
+		return true
+	}
+	if def, ok := b.reg.Lookup(b.rt, param); ok {
+		if !modifierAllowedForType(def.ParamType, modifier) {
+			b.err = &UnsupportedParamError{Msg: fmt.Sprintf("modifier :%s is not supported on %s parameter %q", modifier, def.ParamType, param)}
+			return false
+		}
+		return true
+	}
+	if b.strict {
+		b.err = &UnsupportedParamError{Msg: fmt.Sprintf("unknown search parameter %q on %s", param, b.rt)}
+		return false
+	}
+	b.ignored = append(b.ignored, rawKey)
+	return false
+}
+
 func (b *queryBuilder) applySearchParam(param, modifier, value string) {
+	rawKey := param
+	if modifier != "" {
+		rawKey = param + ":" + modifier
+	}
+	if !b.checkParamSupport(rawKey, param, modifier) {
+		return
+	}
 	if modifier == "missing" {
 		// :missing must look in the table the param was actually indexed into,
 		// otherwise typed params (reference, token, date, quantity, uri) are all

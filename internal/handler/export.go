@@ -363,6 +363,21 @@ func preferLenient(r *http.Request) bool {
 	return false
 }
 
+// preferStrict reports whether the request carries Prefer: handling=strict.
+// FHIR R4 3.1.1.3 makes lenient handling the default, so only an explicit
+// strict preference rejects an unknown search parameter.
+func preferStrict(r *http.Request) bool {
+	for _, header := range r.Header.Values("Prefer") {
+		for _, pref := range strings.Split(header, ",") {
+			name, value, _ := strings.Cut(strings.TrimSpace(pref), "=")
+			if strings.EqualFold(strings.TrimSpace(name), "handling") && strings.EqualFold(strings.TrimSpace(value), "strict") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // acceptsFHIRJSON reports whether an Accept header allows application/fhir+json.
 func acceptsFHIRJSON(accept string) bool {
 	for _, part := range strings.Split(accept, ",") {
