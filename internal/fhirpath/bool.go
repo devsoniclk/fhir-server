@@ -45,6 +45,14 @@ func EvaluateBool(expr string, resource map[string]any) (bool, error) {
 	if expr == "" {
 		return true, nil
 	}
+	// Choice-type paths such as value.ofType(Quantity) have no literal JSON key
+	// to look up, so expand them to the concrete key (valueQuantity) the same
+	// way EvaluatePolymorphic does before evaluating. Without this an invariant
+	// over a choice element fails closed on a valid instance.
+	//
+	// This inherits expandPolymorphic's limitation: ofType over a non-choice
+	// collection (contained.ofType(Patient)) is not expressible that way yet.
+	expr = expandPolymorphic(expr)
 	return evalBool(expr, resource)
 }
 

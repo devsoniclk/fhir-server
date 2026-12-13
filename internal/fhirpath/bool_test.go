@@ -96,3 +96,54 @@ func TestEvaluateBool_Matches(t *testing.T) {
 		t.Error("id matching pattern should be true")
 	}
 }
+
+// A choice-type path must resolve through ofType before the boolean evaluator
+// looks for the field, as EvaluatePolymorphic already does for indexing.
+func TestEvaluateBoolOfTypeExists(t *testing.T) {
+	obs := map[string]any{
+		"resourceType":  "Observation",
+		"status":        "final",
+		"valueQuantity": map[string]any{"value": 1.5, "unit": "kg"},
+	}
+	ok, err := EvaluateBool("value.ofType(Quantity).exists()", obs)
+	if err != nil {
+		t.Fatalf("err %v", err)
+	}
+	if !ok {
+		t.Fatal("expected true for valueQuantity via ofType(Quantity).exists(), got false")
+	}
+	got, err := EvaluatePolymorphic("value.ofType(Quantity)", obs)
+	if err != nil || len(got) == 0 {
+		t.Fatalf("control EvaluatePolymorphic failed: got=%v err=%v", got, err)
+	}
+	// A choice type the resource does not carry must stay false.
+	if ok, _ := EvaluateBool("value.ofType(string).exists()", obs); ok {
+		t.Error("ofType(string) reported true for a quantity value")
+	}
+}
+
+// Expanding the choice-type path is only safe on top of the comparison fix in the
+// commits below: without it the left operand resolved to a number the broken
+// comparison mishandled, and an invariant that must catch a negative quantity
+// passed. This pins the fail-closed direction.
+func TestEvaluateBoolOfTypeComparisonFailsClosed(t *testing.T) {
+	obs := func(v float64) map[string]any {
+		return map[string]any{
+			"resourceType":  "Observation",
+			"status":        "final",
+			"valueQuantity": map[string]any{"value": v, "unit": "kg"},
+		}
+	}
+	// -1 must not satisfy "> 0", or an invariant that reports a negative quantity
+	// as a violation would pass on a bad instance.
+	ok, err := EvaluateBool("value.ofType(Quantity).value > 0", obs(-1))
+	if err != nil {
+		t.Fatalf("err %v", err)
+	}
+	if ok {
+		t.Error("value.ofType(Quantity).value > 0 reported true for -1")
+	}
+	if ok, _ := EvaluateBool("value.ofType(Quantity).value > 0", obs(1.5)); !ok {
+		t.Error("value.ofType(Quantity).value > 0 reported false for 1.5")
+	}
+}

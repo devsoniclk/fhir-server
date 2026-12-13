@@ -461,6 +461,16 @@ func EvaluatePolymorphic(expr string, resource map[string]any) ([]any, error) {
 	return Evaluate(expr, resource)
 }
 
+// expandPolymorphic rewrites "field.ofType(Type)" to the concrete JSON key
+// "fieldType". It assumes the field before .ofType is a choice element, which is
+// what the caller needs for value.ofType(Quantity) -> valueQuantity.
+//
+// LIMITATION: FHIRPath also allows ofType on a non-choice collection, to filter it
+// by type, and this rewriting cannot express that. "contained.ofType(Patient)" is
+// rewritten to "containedPatient", which never exists, so such an expression
+// evaluates to nothing rather than to the contained Patients. Making it
+// type-aware is a larger change than the invariants need today; until then, do not
+// rely on ofType over a non-choice element.
 func expandPolymorphic(expr string) string {
 	const marker = ".ofType("
 	for {
