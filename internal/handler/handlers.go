@@ -139,30 +139,122 @@ func (h *fhirHandler) readBody(r *http.Request) (map[string]any, error) {
 // negotiatedFormat returns "xml", "turtle", or "json" based on the request's
 // _format query param (highest priority) or Accept header.
 func negotiatedFormat(r *http.Request) string {
-	if f := strings.ToLower(r.URL.Query().Get("_format")); f != "" {
-		switch {
-		case f == "xml" || strings.Contains(f, "+xml") || f == "application/xml":
+	if f := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("_format"))); f != "" {
+		// A "+" in the query string decodes to a space, so application/fhir+json
+		// arrives as "application/fhir json".
+		f = strings.ReplaceAll(f, " ", "+")
+		// _format overrides content negotiation (http.html), so it goes through the
+		// same media-type table and refuses an unsupported value the same way.
+		switch f {
+		case "xml":
 			return "xml"
-		case f == "ttl" || f == "turtle" || strings.Contains(f, "turtle"):
+		case "ttl", "turtle":
 			return "turtle"
-		case f == "json" || strings.Contains(f, "json"):
+		case "json":
 			return "json"
 		}
+		return formatForMediaType(f)
 	}
-	accept := strings.ToLower(r.Header.Get("Accept"))
-	switch {
-	case strings.Contains(accept, "application/fhir+xml") || strings.Contains(accept, "application/xml"):
+	accept := r.Header.Get("Accept")
+	if strings.TrimSpace(accept) == "" {
+		// No preference expressed: any format will do, and JSON is the default.
+		return "json"
+	}
+	// "" when the header names only formats the server cannot produce; the caller
+	// answers 406 rather than sending a representation the client rejected.
+	return preferredFormat(accept)
+}
+
+// preferredFormat returns the highest-weighted representation the server can
+// produce for an Accept header, or "" when the header names none. Quality
+// values are honoured, so a lower-preference entry does not win, and q=0 marks
+// a type as not acceptable. Equal weights keep JSON, the server default.
+func preferredFormat(accept string) string {
+	best, bestQ := "", 0.0
+	for _, entry := range strings.Split(accept, ",") {
+		mediaType, q := parseMediaRange(entry)
+		if mediaType == "" || q <= 0 {
+			continue
+		}
+		format := formatForMediaType(mediaType)
+		if format == "" {
+			continue
+		}
+		if q > bestQ || (q == bestQ && formatPriority(format) > formatPriority(best)) {
+			best, bestQ = format, q
+		}
+	}
+	return best
+}
+
+// parseMediaRange splits one Accept entry into its media type and quality
+// value, defaulting the weight to 1 when no q parameter is present.
+func parseMediaRange(entry string) (string, float64) {
+	fields := strings.Split(entry, ";")
+	mediaType := strings.ToLower(strings.TrimSpace(fields[0]))
+	if mediaType == "" {
+		return "", 0
+	}
+	q := 1.0
+	for _, param := range fields[1:] {
+		name, value, ok := strings.Cut(param, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "q") {
+			continue
+		}
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil {
+			continue
+		}
+		q = parsed
+	}
+	return mediaType, q
+}
+
+// formatForMediaType maps a media type to the representation the server can
+// produce for it, or "" when it can produce none.
+func formatForMediaType(mediaType string) string {
+	switch mediaType {
+	case "application/fhir+json", "application/json", "text/json",
+		// Pre-STU3 media types: http.html says servers MAY support them and are
+		// encouraged to do so, and this server answered XML for application/xml+fhir
+		// before q-values were honoured.
+		"application/json+fhir":
+		return "json"
+	case "application/fhir+xml", "application/xml", "text/xml", "application/xml+fhir":
 		return "xml"
-	case strings.Contains(accept, "turtle") || strings.Contains(accept, "application/fhir+ttl"):
+	case "application/fhir+turtle", "text/turtle", "application/fhir+ttl", "application/turtle":
 		return "turtle"
+	case "*/*", "application/*":
+		return "json"
 	}
-	return "json"
+	return ""
+}
+
+// formatPriority orders representations when an Accept header gives two of
+// them the same weight, keeping JSON as the server default.
+func formatPriority(format string) int {
+	switch format {
+	case "json":
+		return 3
+	case "xml":
+		return 2
+	case "turtle":
+		return 1
+	}
+	return 0
 }
 
 // writeFHIR writes a FHIR resource as JSON, XML, or Turtle depending on the
 // request's Accept header / _format query param.
 func writeFHIR(w http.ResponseWriter, r *http.Request, status int, body map[string]any) {
-	switch negotiatedFormat(r) {
+	format := negotiatedFormat(r)
+	if format == "" {
+		// The client named only formats this server cannot produce.
+		operationOutcome(w, http.StatusNotAcceptable, "error", "not-supported",
+			"no acceptable representation: the Accept header names no format this server can produce (application/fhir+json, application/fhir+xml, application/fhir+turtle)")
+		return
+	}
+	switch format {
 	case "xml":
 		out, err := fhirxml.ToXML(body)
 		if err != nil {
