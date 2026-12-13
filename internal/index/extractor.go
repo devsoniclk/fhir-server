@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -188,7 +189,7 @@ func (e *Extractor) appendParam(rs *RowSet, resourceType, resourceID string, res
 	case "uri":
 		appendURI(rs, resourceType, resourceID, d.ParamName, vals)
 	case "reference":
-		appendReference(rs, resourceType, resourceID, d.ParamName, vals, lastUpdated)
+		appendReference(rs, resourceType, resourceID, d.ParamName, vals, lastUpdated, d.FHIRPath)
 	case "composite":
 		// vals are the composite's element instances: the FHIRPath root expression
 		// (e.g. Observation, or Observation.component) evaluated against the
@@ -658,7 +659,12 @@ func appendURI(rs *RowSet, rt, rid, param string, vals []any) {
 
 // ─── sp_reference ─────────────────────────────────────────────────────────────
 
-func appendReference(rs *RowSet, rt, rid, param string, vals []any, lastUpdated time.Time) {
+// bundleEntryResourcePath matches the seed expressions Bundle.entry[N].resource, the
+// only reference parameters whose value is an inline resource (the first entry of a
+// document or message Bundle).
+var bundleEntryResourcePath = regexp.MustCompile(`^[A-Za-z]+\.entry\[\d+\]\.resource$`)
+
+func appendReference(rs *RowSet, rt, rid, param string, vals []any, lastUpdated time.Time, expr string) {
 	for _, v := range vals {
 		m, ok := v.(map[string]any)
 		if !ok {
@@ -673,6 +679,18 @@ func appendReference(rs *RowSet, rt, rid, param string, vals []any, lastUpdated 
 			continue
 		}
 		ref := asString(m["reference"])
+		if ref == "" && bundleEntryResourcePath.MatchString(expr) {
+			// The Bundle entry path is the one reference parameter whose value is an
+			// inline resource rather than a Reference, so it carries no reference
+			// string; the reference is to the resource's own type and id. Any other
+			// parameter that resolves to an inline resource (a contained resource,
+			// say) is referenced as "#id" and is left alone.
+			if inlineType := asString(m["resourceType"]); inlineType != "" {
+				if inlineID := asString(m["id"]); inlineID != "" {
+					ref = inlineType + "/" + inlineID
+				}
+			}
+		}
 		tType, tID := parseRefString(ref)
 
 		var idSys, idVal string

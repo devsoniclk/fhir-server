@@ -28,6 +28,7 @@ package fhirpath
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -76,6 +77,8 @@ const (
 type node struct {
 	kind     nodeKind
 	field    string // for kindPath
+	index    int    // for kindPath: the array index from foo[n], -1 when absent
+	badIndex bool   // for kindPath: foo[n] where n is not a non-negative integer
 	typeName string // for kindOfType, kindWhereResolveIs
 	whereKey string // for kindWhere
 	whereVal string // for kindWhere
@@ -220,9 +223,23 @@ func parseToken(tok string) (node, error) {
 		return node{kind: kindExtension, extURL: url}, nil
 	}
 
-	// Plain field name (may include array index notation like [0] — ignore it)
-	field := strings.SplitN(tok, "[", 2)[0]
-	return node{kind: kindPath, field: field}, nil
+	// Plain field name, optionally with an array index such as entry[0].
+	field := tok
+	index := -1
+	badIndex := false
+	if open := strings.IndexByte(tok, '['); open >= 0 {
+		field = tok[:open]
+		n, err := strconv.Atoi(strings.TrimSuffix(tok[open+1:], "]"))
+		switch {
+		case err != nil || n < 0:
+			// A malformed index must select nothing. Treating it as "no index" would
+			// return every element, so entry[-1] would widen to the whole array.
+			badIndex = true
+		default:
+			index = n
+		}
+	}
+	return node{kind: kindPath, field: field, index: index, badIndex: badIndex}, nil
 }
 
 func parseWhere(inner string) (node, error) {
@@ -283,6 +300,12 @@ func applyNode(n node, input any) ([]any, error) {
 	switch n.kind {
 
 	case kindPath:
+		if n.badIndex {
+			return nil, nil
+		}
+		if n.index >= 0 {
+			return traverseFieldIndex(input, n.field, n.index), nil
+		}
 		return traverseField(input, n.field), nil
 
 	case kindOfType:
@@ -303,6 +326,44 @@ func applyNode(n node, input any) ([]any, error) {
 	}
 
 	return nil, fmt.Errorf("unknown node kind %d", n.kind)
+}
+
+// traverseFieldIndex descends into the named field and keeps only the element
+// at the given index, which is what FHIRPath's [n] notation means. A missing
+// field, a scalar value at any index other than 0, or an index past the end of
+// the array yields nothing.
+func traverseFieldIndex(input any, field string, index int) []any {
+	switch v := input.(type) {
+	case map[string]any:
+		val, ok := v[field]
+		if !ok {
+			choice := traverseChoiceField(v, field)
+			if len(choice) == 0 {
+				return nil
+			}
+			if index == 0 {
+				return choice
+			}
+			return nil
+		}
+		if arr, isArr := val.([]any); isArr {
+			if index < len(arr) {
+				return flatten(arr[index])
+			}
+			return nil
+		}
+		if index == 0 {
+			return flatten(val)
+		}
+		return nil
+	case []any:
+		var results []any
+		for _, item := range v {
+			results = append(results, traverseFieldIndex(item, field, index)...)
+		}
+		return results
+	}
+	return nil
 }
 
 // traverseField descends into the named field, flattening any arrays along

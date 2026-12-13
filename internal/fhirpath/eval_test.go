@@ -363,3 +363,53 @@ func assertStrings(t *testing.T, got []any, want ...string) {
 		}
 	}
 }
+
+// Bundle.entry[0].resource must select only the first entry. The index was
+// previously dropped by the parser, so every entry was returned.
+func TestEvaluate_IndexNotation(t *testing.T) {
+	bundle := map[string]any{
+		"resourceType": "Bundle", "id": "b1",
+		"entry": []any{
+			map[string]any{"resource": map[string]any{"resourceType": "Composition", "id": "c1"}},
+			map[string]any{"resource": map[string]any{"resourceType": "Patient", "id": "p1"}},
+		},
+	}
+	vals, err := fhirpath.Evaluate("Bundle.entry[0].resource", bundle)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(vals) != 1 {
+		t.Fatalf("entry[0].resource returned %d values, want 1: %v", len(vals), vals)
+	}
+	m, ok := vals[0].(map[string]any)
+	if !ok || m["resourceType"] != "Composition" {
+		t.Errorf("entry[0].resource = %v, want the Composition", vals[0])
+	}
+	if got, err := fhirpath.Evaluate("Bundle.entry[1].resource.id", bundle); err != nil || len(got) != 1 || got[0] != "p1" {
+		t.Errorf("entry[1].resource.id = %v (err %v), want p1", got, err)
+	}
+	if got, err := fhirpath.Evaluate("Bundle.entry[5].resource", bundle); err != nil || len(got) != 0 {
+		t.Errorf("out-of-range index returned %v (err %v), want nothing", got, err)
+	}
+}
+
+// An index that cannot be parsed must select nothing. Before, entry[-1] fell back to
+// "no index", which returns every entry, so a malformed expression silently widened.
+func TestEvaluate_UnparseableIndexSelectsNothing(t *testing.T) {
+	bundle := map[string]any{
+		"resourceType": "Bundle", "id": "b1",
+		"entry": []any{
+			map[string]any{"resource": map[string]any{"resourceType": "Composition", "id": "c1"}},
+			map[string]any{"resource": map[string]any{"resourceType": "Patient", "id": "p1"}},
+		},
+	}
+	for _, expr := range []string{"Bundle.entry[-1].resource", "Bundle.entry[x].resource", "Bundle.entry[].resource"} {
+		vals, err := fhirpath.Evaluate(expr, bundle)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", expr, err)
+		}
+		if len(vals) != 0 {
+			t.Errorf("%s returned %v, want nothing", expr, vals)
+		}
+	}
+}

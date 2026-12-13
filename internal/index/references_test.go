@@ -62,3 +62,47 @@ func sortRefs(refs []Reference) map[Reference]int {
 	}
 	return m
 }
+
+// The R4 seed defines composition as Bundle.entry[0].resource. Only the first
+// entry should be indexed, and an inline resource must be recorded as a
+// reference to itself rather than an empty target.
+func TestExtractor_BundleEntryIndexReference(t *testing.T) {
+	reg := searchparam.NewRegistry()
+	reg.Upsert(searchparam.Definition{
+		ResourceType: "Bundle", ParamName: "composition", ParamType: "reference",
+		FHIRPath: "Bundle.entry[0].resource", Targets: []string{"Composition"},
+	})
+	bundle := map[string]any{
+		"resourceType": "Bundle", "id": "b1", "type": "document",
+		"entry": []any{
+			map[string]any{"fullUrl": "urn:uuid:c1", "resource": map[string]any{"resourceType": "Composition", "id": "c1"}},
+			map[string]any{"fullUrl": "urn:uuid:p1", "resource": map[string]any{"resourceType": "Patient", "id": "p1"}},
+		},
+	}
+	got := New(reg).References("Bundle", bundle, []string{"composition"})
+	want := []Reference{{Param: "composition", TargetType: "Composition", TargetID: "c1"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("composition references = %v, want %v", got, want)
+	}
+}
+
+// Only the Bundle entry path yields an inline resource as a reference value. Any
+// other reference parameter that happens to resolve to an inline resource must keep
+// indexing nothing rather than a reference it does not have: a contained resource is
+// referenced as "#id", not "Type/id".
+func TestExtractor_InlineResourceOutsideBundleEntryIsNotReferenced(t *testing.T) {
+	reg := searchparam.NewRegistry()
+	reg.Upsert(searchparam.Definition{
+		ResourceType: "Observation", ParamName: "hasMember", ParamType: "reference",
+		FHIRPath: "Observation.contained", Targets: []string{"Observation"},
+	})
+	obs := map[string]any{
+		"resourceType": "Observation", "id": "o1", "status": "final",
+		"contained": []any{map[string]any{"resourceType": "Observation", "id": "o2", "status": "final"}},
+	}
+	for _, ref := range New(reg).References("Observation", obs, []string{"hasMember"}) {
+		if ref.TargetType != "" || ref.TargetID != "" {
+			t.Errorf("contained resource indexed as %v, want no derived reference", ref)
+		}
+	}
+}
