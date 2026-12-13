@@ -112,21 +112,38 @@ func evalBool(expr string, res map[string]any) (bool, error) {
 // parentheses or quotes. Returns (left, right, true) or ("", "", false).
 func splitBinaryOp(expr, op string) (string, string, bool) {
 	depth := 0
-	i := len(expr) - len(op)
-	for i >= 0 {
+	// Mark the characters inside quoted strings so the scan never mistakes a quote
+	// or an operator inside one for the split point. Skipping a quote by searching
+	// backwards for its partner only works when the closing quote is to the right
+	// of the scan, which it is not for the last operand.
+	inString := make([]bool, len(expr))
+	var open byte
+	for k := 0; k < len(expr); k++ {
+		ch := expr[k]
+		if open == 0 {
+			if ch == '"' || ch == '\'' {
+				open = ch
+				inString[k] = true
+			}
+			continue
+		}
+		inString[k] = true
+		if ch == open {
+			open = 0
+		}
+	}
+
+	for i := len(expr) - len(op); i >= 0; i-- {
 		ch := expr[i]
 		switch ch {
 		case ')':
 			depth++
+			continue
 		case '(':
 			depth--
-		case '"', '\'':
-			// skip quoted string backwards
-			j := i - 1
-			for j >= 0 && expr[j] != ch {
-				j--
-			}
-			i = j
+			continue
+		}
+		if inString[i] {
 			continue
 		}
 		if depth == 0 && strings.EqualFold(expr[i:i+len(op)], op) {
@@ -136,12 +153,10 @@ func splitBinaryOp(expr, op string) (string, string, bool) {
 				return left, right, true
 			}
 		}
-		i--
 	}
 	return "", "", false
 }
 
-// splitComparison splits on the LAST comparison operator not inside parens.
 func splitComparison(expr, op string) (string, string, bool) {
 	return splitBinaryOp(expr, op)
 }

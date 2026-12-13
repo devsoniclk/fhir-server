@@ -60,3 +60,33 @@ func TestEvaluateBoolNumericComparison(t *testing.T) {
 		}
 	}
 }
+
+// A comparison whose right-hand side is a quoted string has to split at the
+// operator. The backward scan skipped a quoted string by jumping to its opening
+// quote and continuing from there, so it walked past the operator and every
+// "=" against a literal read as false, including 'a' = 'a'.
+func TestEvaluateBoolStringComparison(t *testing.T) {
+	r := map[string]any{"resourceType": "Observation", "status": "final"}
+	cases := []struct {
+		expr string
+		want bool
+	}{
+		{"status = 'final'", true},
+		{"status = 'preliminary'", false},
+		{"status != 'final'", false},
+		{"status != 'preliminary'", true},
+		{"'a' = 'a'", true},
+		{"'a' = 'b'", false},
+		{"status = status", true},
+	}
+	for _, c := range cases {
+		got, err := EvaluateBool(c.expr, r)
+		if err != nil {
+			t.Errorf("%s: unexpected error %v", c.expr, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("%s = %v, want %v", c.expr, got, c.want)
+		}
+	}
+}
