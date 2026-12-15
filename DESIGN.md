@@ -586,6 +586,9 @@ The HTTP layer (`internal/handler`, chi router) aims for spec-faithful FHIR REST
   consistent FHIR error contract with `severity`/`code`/`diagnostics`.
 - **Content negotiation.** `_format` query param (highest priority) then `Accept`
   header; defaults to JSON. **JSON is first-class; XML and Turtle are best-effort.**
+  A request that names no format the server can produce — an `Accept` header of
+  `application/pdf`, or `_format=pdf` — is **406** with an `OperationOutcome`, not a
+  silent fallback to JSON.
 - **Optimistic concurrency.** Updates honor `If-Match` against the weak ETag
   (`W/"versionId"`); a mismatch is **412**. There is no pessimistic row locking on the
   normal path.

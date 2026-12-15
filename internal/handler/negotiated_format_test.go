@@ -55,6 +55,15 @@ func TestNegotiatedFormatRespectsAcceptQValues(t *testing.T) {
 		"application/fhir+json; q=0.3, application/fhir+xml; q=0.7": "xml",
 		// A single acceptable type is still honoured.
 		"application/fhir+xml": "xml",
+		// An explicit q=0 exclusion survives a wildcard that also matches it: the
+		// specific range decides, so JSON is out and the wildcard's other formats
+		// are still on offer.
+		"application/fhir+json;q=0, */*": "xml",
+		"application/fhir+xml;q=0, */*":  "json",
+		// A wildcard on its own is fine, and equal weights keep JSON.
+		"*/*": "json",
+		// A specific acceptable range outranks a wildcard that rejects everything.
+		"application/fhir+json;q=1.0, */*;q=0": "json",
 	}
 	for accept, want := range cases {
 		r := httptest.NewRequest("GET", "/fhir/r4/Patient/1", nil)
@@ -73,6 +82,7 @@ func TestNegotiatedFormatRejectsUnacceptableAccept(t *testing.T) {
 		"application/pdf",
 		"text/html",
 		"application/fhir+xml;q=0, application/fhir+json;q=0",
+		"*/*;q=0",
 	} {
 		r := httptest.NewRequest("GET", "/fhir/r4/Patient/1", nil)
 		r.Header.Set("Accept", accept)

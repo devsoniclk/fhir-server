@@ -170,21 +170,77 @@ func negotiatedFormat(r *http.Request) string {
 // values are honoured, so a lower-preference entry does not win, and q=0 marks
 // a type as not acceptable. Equal weights keep JSON, the server default.
 func preferredFormat(accept string) string {
-	best, bestQ := "", 0.0
+	// A specific media range outranks a wildcard that matches the same
+	// representation (RFC 9110 §12.5.1), so an explicit q=0 exclusion survives a
+	// "*/*" entry instead of being re-admitted by it.
+	specific := map[string]float64{}
+	excluded := map[string]bool{}
+	wildcard := map[string]float64{}
 	for _, entry := range strings.Split(accept, ",") {
 		mediaType, q := parseMediaRange(entry)
-		if mediaType == "" || q <= 0 {
+		if mediaType == "" {
+			continue
+		}
+		if isWildcardMediaType(mediaType) {
+			for _, format := range wildcardFormats(mediaType) {
+				if q > wildcard[format] {
+					wildcard[format] = q
+				}
+			}
 			continue
 		}
 		format := formatForMediaType(mediaType)
 		if format == "" {
 			continue
 		}
+		if q <= 0 {
+			excluded[format] = true
+			continue
+		}
+		if q > specific[format] {
+			specific[format] = q
+		}
+	}
+
+	best, bestQ := "", 0.0
+	consider := func(format string, q float64) {
+		if q <= 0 || excluded[format] {
+			return
+		}
 		if q > bestQ || (q == bestQ && formatPriority(format) > formatPriority(best)) {
 			best, bestQ = format, q
 		}
 	}
+	for format, q := range specific {
+		consider(format, q)
+	}
+	for format, q := range wildcard {
+		if _, ok := specific[format]; ok {
+			// The specific range decides this representation, including when it
+			// marked the representation unacceptable.
+			continue
+		}
+		consider(format, q)
+	}
 	return best
+}
+
+// isWildcardMediaType reports whether the range names a group of types rather
+// than one, so it has to be matched against every representation the server
+// produces.
+func isWildcardMediaType(mediaType string) bool {
+	return mediaType == "*/*" || strings.HasSuffix(mediaType, "/*")
+}
+
+// wildcardFormats lists the representations a wildcard range can be served with.
+func wildcardFormats(mediaType string) []string {
+	switch mediaType {
+	case "*/*", "application/*":
+		return []string{"json", "xml", "turtle"}
+	case "text/*":
+		return []string{"json", "turtle"}
+	}
+	return nil
 }
 
 // parseMediaRange splits one Accept entry into its media type and quality
