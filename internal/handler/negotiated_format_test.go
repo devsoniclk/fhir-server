@@ -158,3 +158,26 @@ func TestWriteFHIRReturns406ForUnsupportedFormatParam(t *testing.T) {
 		t.Errorf("body is not an OperationOutcome: %s", body)
 	}
 }
+
+// The $export kick-off can only produce application/fhir+json, so the same
+// weights have to decide it: a range that excludes JSON with q=0 is not an
+// allowance, and a wildcard does not re-admit what a specific range excluded.
+func TestAcceptsFHIRJSONHonoursWeights(t *testing.T) {
+	cases := map[string]bool{
+		"application/fhir+json":     true,
+		"application/json":          true,
+		"application/*":             true,
+		"*/*":                       true,
+		"application/fhir+xml":      false,
+		"application/fhir+json;q=0": false,
+		"application/fhir+json;q=0, application/fhir+xml":         false,
+		"application/fhir+json;q=0, */*":                          false,
+		"text/html, application/fhir+json;q=0.5":                  true,
+		"application/fhir+json;q=0.4, application/fhir+xml;q=0.9": true,
+	}
+	for accept, want := range cases {
+		if got := acceptsFHIRJSON(accept); got != want {
+			t.Errorf("acceptsFHIRJSON(%q) = %v, want %v", accept, got, want)
+		}
+	}
+}

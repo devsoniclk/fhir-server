@@ -364,15 +364,11 @@ func preferLenient(r *http.Request) bool {
 }
 
 // acceptsFHIRJSON reports whether an Accept header allows application/fhir+json.
+// It goes through the same weights as the response negotiation, so a range that
+// excludes JSON with q=0 is not an allowance, and a wildcard does not re-admit
+// what a specific range excluded.
 func acceptsFHIRJSON(accept string) bool {
-	for _, part := range strings.Split(accept, ",") {
-		mt := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
-		switch mt {
-		case "application/fhir+json", "application/json", "application/*", "*/*":
-			return true
-		}
-	}
-	return false
+	return negotiationWeights(accept)["json"] > 0
 }
 
 // exportStatus answers a status request: 202 while the job runs, 200 with the

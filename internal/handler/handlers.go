@@ -170,9 +170,24 @@ func negotiatedFormat(r *http.Request) string {
 // values are honoured, so a lower-preference entry does not win, and q=0 marks
 // a type as not acceptable. Equal weights keep JSON, the server default.
 func preferredFormat(accept string) string {
-	// A specific media range outranks a wildcard that matches the same
-	// representation (RFC 9110 §12.5.1), so an explicit q=0 exclusion survives a
-	// "*/*" entry instead of being re-admitted by it.
+	best, bestQ := "", 0.0
+	for format, q := range negotiationWeights(accept) {
+		if q <= 0 {
+			continue
+		}
+		if q > bestQ || (q == bestQ && formatPriority(format) > formatPriority(best)) {
+			best, bestQ = format, q
+		}
+	}
+	return best
+}
+
+// negotiationWeights reports the weight the Accept header gives each
+// representation the server can produce; a representation the header does not
+// allow is absent or zero. A specific media range decides for its own
+// representation (RFC 9110 §12.5.1), so an explicit q=0 survives a wildcard that
+// also matches it, and a wildcard cannot re-admit what the client excluded.
+func negotiationWeights(accept string) map[string]float64 {
 	specific := map[string]float64{}
 	excluded := map[string]bool{}
 	wildcard := map[string]float64{}
@@ -201,28 +216,20 @@ func preferredFormat(accept string) string {
 			specific[format] = q
 		}
 	}
-
-	best, bestQ := "", 0.0
-	consider := func(format string, q float64) {
-		if q <= 0 || excluded[format] {
-			return
-		}
-		if q > bestQ || (q == bestQ && formatPriority(format) > formatPriority(best)) {
-			best, bestQ = format, q
-		}
-	}
+	weights := make(map[string]float64, len(specific)+len(wildcard))
 	for format, q := range specific {
-		consider(format, q)
+		weights[format] = q
 	}
 	for format, q := range wildcard {
 		if _, ok := specific[format]; ok {
-			// The specific range decides this representation, including when it
-			// marked the representation unacceptable.
 			continue
 		}
-		consider(format, q)
+		weights[format] = q
 	}
-	return best
+	for format := range excluded {
+		delete(weights, format)
+	}
+	return weights
 }
 
 // isWildcardMediaType reports whether the range names a group of types rather
