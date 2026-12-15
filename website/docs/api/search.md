@@ -179,9 +179,10 @@ A chained search the server cannot resolve tells you how to fix it:
 ```
 
 :::note
-An **unknown** parameter name is not rejected. The server infers a type from the value's shape and
-applies it, which in practice matches nothing and narrows your results. Confirm parameter names
-against `/metadata` — see [CapabilityStatement](./capability-statement.md).
+An **unknown** parameter name is not rejected, and it does not narrow your results: the server
+ignores it and leaves it out of the Bundle's `self` link. Send `Prefer: handling=strict` to have it
+rejected instead, with a `400` and an `OperationOutcome`. Confirm parameter names against
+`/metadata` — see [CapabilityStatement](./capability-statement.md).
 :::
 
 ## Custom search parameters

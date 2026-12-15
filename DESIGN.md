@@ -238,10 +238,14 @@ The query builder (`internal/store/search.go`) consults the in-memory search-par
 `registry` (§6) to look up each parameter's type, then routes it to the right `sp_*`
 table.
 
-- **Unknown parameter → heuristic, not rejection.** If a parameter isn't in the registry
-  (e.g. a custom param that hasn't been loaded), the builder falls back to a best-effort
-  guess from the value's format (`buildHeuristicExists`). It does **not** reject the
-  request. The failure mode is therefore *imperfect typing*, not an error.
+- **Unknown parameter → ignored, not rejection.** A parameter the resource type does
+  not define (e.g. a custom param that hasn't been loaded) contributes no predicate and
+  is left out of the Bundle's `self` link, so a search is never silently narrowed by a
+  parameter the server did not understand. `Prefer: handling=strict` turns it into a
+  `400` with an `OperationOutcome`. Two paths still guess from the value's format
+  (`buildHeuristicExists`) instead of ignoring it — a parameter inside a chain, `_has`
+  or `_filter` does not pass through the check — and for those the failure mode
+  remains *imperfect typing*.
 - **Unsupported-but-known → fail closed.** A *registry-known* parameter whose type the
   engine doesn't implement (composite, special like `Location.near` without support),
   an over-deep chain, or an unanswerable `:missing`, returns an `UnsupportedParamError`
@@ -714,7 +718,7 @@ Consolidated here so they're easy to find. Each is a conscious choice, not an ov
 | Reindex | Explicit tenant-scoped background jobs; no automatic trigger on definition changes | Operators control when to rebuild existing indexes and monitor completion |
 | Bulk export | Leased tasks per resource type; state at `transactionTime` via history, not a held snapshot | Exports run for minutes to hours; a long transaction would block vacuum and other exports |
 | Search params | Composite & special (e.g. `Location.near` without support) fail closed | Don't silently widen result sets |
-| Unknown param | Heuristic typing, not rejection | Graceful degradation for not-yet-loaded custom params |
+| Unknown param | Ignored, not rejected (`400` under `Prefer: handling=strict`); a parameter inside a chain, `_has` or `_filter` is still typed heuristically | A parameter the server did not understand must not narrow the result set silently |
 | FHIRPath | Scoped subset (no arithmetic/string ops) | Engine exists for search extraction, not general evaluation |
 | Serialization | XML/Turtle best-effort; JSON first-class | JSON is the dominant FHIR wire format |
 | Conditional delete | Single match only | Per FHIR `single` conditional-delete capability |
